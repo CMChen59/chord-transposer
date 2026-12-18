@@ -130,6 +130,7 @@
 ---
 
 ### 12. 執行任務 T2-2：Gemini Vision API 智慧抓譜整合與零重複 Token 快取 (`js/sheet-parser.js`)
+> ⚠️ 已被後續取代：下方的預設模型 `gemini-2.5-flash` 已不可用，現況見 ISSUE-006、ISSUE-010（預設 `gemini-3.6-flash`）。
 - **實作重點**：
   1. **本機安全 API Key 管理**：於「📄 模式二」新增可展開/收合的 `⚙️ API Key 設定` 面板，支援輸入 Google Gemini API Key 與選擇模型（預設 `gemini-2.5-flash`），僅儲存於本機瀏覽器 `localStorage`，不上傳 Git。
   2. **電子琴簡譜專用 AI Vision Prompt 與雙重驗證**：
@@ -190,6 +191,7 @@
 ---
 
 ### 17. 額度監控列資訊精簡：移除複雜 Token 數值，專注每日剩餘可用次數
+> ⚠️ 已被後續取代：下方的「每日 1,500 次」額度已不符現況，新模型免費額度請見 ISSUE-008（每日 20 次，多 Key 加總）。
 - **討論脈絡**：
   - 使用者確認 Token 的主要限制是每分鐘 100 萬（TPM，天花板極高完全用不完），日常使用只需關注每日 1,500 次的 Request 額度。
   - 原先顯示「本次消耗 4,298 Tokens (輸入 1953 / 輸出 784)」等繁雜數字反而造成視覺雜訊與困擾。
@@ -216,6 +218,7 @@
 ---
 
 ### 19. Google Free Tier 官方配額實測分析：`gemini-3.8-flash` 每日上限為 20 次 (ISSUE-008)
+> ⚠️ 補充：後續 ISSUE-010 起預設主力改為 `gemini-3.6-flash`，`gemini-3.8-flash` 僅留作備援。
 - **問題現況**：
   - 使用者收到 Google 官方報錯：`Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 20, model: gemini-3.8-flash, description: Generate content requests per day limit exceeded on Free Tier... Please retry in 17h19m...`。
 - **原因分析**：
@@ -330,3 +333,18 @@
 
 
 
+### 28. 【503 備援鏈強化】尖峰時段尾端模型迴圈回主力與多 Key 重試 (`ISSUE-013`，commit `a611e56`)
+- **背景**：ISSUE-010 的跨模型備援依序走完 `AVAILABLE_VISION_MODELS`，尾端 `gemini-3.8-flash` 最易塞車；整條備援鏈連續 503 時便直接失敗，即使主力 `gemini-3.6-flash` 稍後已恢復。
+- **實作**（`js/sheet-parser.js`）：候選模型尾端追加 `DEFAULT_GEMINI_MODEL` 以迴圈回主力；走完全部備援模型後的那次切換等待 2 秒（一般切換仍為 400ms）；最後一輪仍 503 且尚有其他組 Key 時，切換下一組 Key 等待 1.5 秒後重試。
+- **狀態**：僅經程式邏輯檢視，尚無自動化測試，列入 TASKS 第四階段。
+
+---
+
+## 📅 2026-12-18：文件校正與新樣本登錄
+
+### 29. 文件與現況對齊、新增測試樣本《Last Christmas》
+- **文件校正**：
+  - 補記上一則 ISSUE-013 與對應任務。
+  - README 預設模型說明由 `gemini-3.8-flash` 改為 `gemini-3.6-flash`（含跨模型備援）。
+  - 第 12、17、19 項日誌內容為當時狀態（預設 `gemini-2.5-flash`、每日 1,500 次額度），已加註「已被後續取代」，現況以 ISSUE-006、008、010 為準。
+- **新樣本**：`samples/Last Christmas.jpg`（Wham，`1=A 4/4`）。版面為左右雙欄，英文和弦（如 `F♯m`、`Bm`、`E7`、`Em7`）標於旋律簡譜上方，升記號為上標寫法，並含 `Coda`、`D.S. al Coda`、反覆與跳房子標記。這與兩份內建範例都不同，預計作為辨識實測樣本（T4-1）。

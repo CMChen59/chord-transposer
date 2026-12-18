@@ -43,7 +43,7 @@ d:\Vibe Coding\和弦轉調工具\
 │   ├── music-theory.js      # 核心樂理引擎 (英文/簡譜級數互轉、五度圈升降記號、組成音計算)
 │   ├── piano-visualizer.js  # 互動式鋼琴鍵盤繪製模組 (左右手分區、顯示根音與和弦組成音)
 │   ├── sheet-viewer.js      # PDF.js 多頁高解析渲染、畫布縮放預覽與覆蓋圖層管理
-│   ├── sheet-parser.js      # Gemini Vision API 智慧抓譜與本機快取模組 (預設 gemini-3.8-flash)
+│   ├── sheet-parser.js      # Gemini Vision API 智慧抓譜與本機快取模組 (預設 gemini-3.6-flash，含跨模型 × 多金鑰自動備援)
 │   ├── sheet-exporter.js    # 轉調琴譜另存高解析 JPG / 全曲 PDF (jsPDF) 與專案檔 (.json) 存取
 │   ├── sample-sheets-data.js# 內建《償還》與《川の流れのように》離線 Base64 樂譜資料
 │   └── app.js               # 全域狀態管理、事件綁定與多模式連動主控制器
