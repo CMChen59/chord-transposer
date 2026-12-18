@@ -176,6 +176,18 @@ const poolInfo = SheetParser.getApiKeyPoolInfo();
 assert.strictEqual(typeof poolInfo.total, 'number', '金鑰池統計應正常回傳');
 console.log(`  ✔ 預設模型 [${SheetParser.getModelName()}]、備援清單 [${SheetParser.AVAILABLE_VISION_MODELS.join(', ')}] 與額度統計驗證 100% 通過`);
 
+// 7.5 反覆／跳躍記號與跳房子標記過濾 (ISSUE-014，樣本《Last Christmas》)
+console.log('\n【測試組 7.5】反覆／跳躍記號過濾與和弦文法白名單 (ISSUE-014)：');
+const navMarks = ['Coda', 'D.S. al Coda', '6th time to Coda', '1.3.5', '1.', '2.', 'Fine', 'D.C.', 'DS', 'DC', 'N.C.', 'Segno', 'To Coda', '%', 'Oh'];
+const realChords = ['F♯m', 'F#m', 'A', 'Bm', 'Bm7', 'Em', 'Em7', 'E7', 'bE', 'Gsus4', 'CM7', 'Cmaj7', 'Dm7b5', 'Cadd9', 'C/E', '6m', '37-9+5', '5m6/7b', '/5', '7b', '4M7'];
+const navResult = SheetParser.sanitizeAndValidateChords(
+  [...navMarks, ...realChords].map((c, i) => ({ raw: c, xPercent: 5 + i, yPercent: 20 })), 1
+).map(c => c.raw);
+navMarks.forEach(m => assert(!navResult.includes(m), `導航／反覆記號 "${m}" 不應被當成和弦`));
+const expectedReal = realChords.map(c => c.replace(/♯/g, '#'));
+assert.deepStrictEqual(navResult, expectedReal, '合法和弦應全數保留且順序不變');
+console.log(`  ✔ 過濾 ${navMarks.length} 種反覆／跳躍記號雜訊，並完整保留 ${realChords.length} 個合法和弦（含 F♯m 上標升記號）`);
+
 // 模擬 503 High Demand 跨模型自動備援測試
 (async () => {
   const origFetch = global.fetch;

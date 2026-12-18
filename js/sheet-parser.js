@@ -532,6 +532,9 @@
 2. 【嚴格排除以下非和弦干擾項】：
    - 絕對不要提取電子琴註冊記憶標記：如 "R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8", "R3.6", "R4.7.8", "AG", "EP"。
    - 絕對不要提取節奏段落控制標記：如 "Intro I", "Main A", "Main B", "Main C", "Main D", "Fill B", "Fill C", "Fill D", "Ending B", "Style-1", "Sync Start"。
+   - 絕對不要提取反覆與跳躍記號：如 "Coda", "D.S.", "D.S. al Coda", "D.C.", "Fine", "Segno", "To Coda", "6th time to Coda", "%", 以及跳房子標記 "1.", "2.", "1.3.5"。
+   - 絕對不要提取曲名、調號與拍號（如 "1=A 4/4"）、作詞作曲人名與歌詞。
+   - 若譜面為左右雙欄，請依「先左欄由上到下、再右欄由上到下」逐行辨識，且座標一律以整張圖片為基準。
    - 絕對不要提取下方的簡譜旋律音符數字（如 "| 3 - 2 - |", "| 7 66 6 - |"）或歌詞文字。
 
 3. 【座標定義】：
@@ -557,6 +560,20 @@
    * 內建「跨尺度座標自動正規化」：
    * - 自動相容 0~100 百分比、Gemini 原生 0~1000 空間座標 (如 gemini-3-flash-preview 常回傳 0~1000)、0.0~1.0 正規化座標與 box_2d 邊界框
    */
+  const CHORD_TOKEN_GRAMMAR = /^(?:maj|min|mi|dim|aug|add|sus|M|m|o|°|ø|\+|-|\d+|[#b♯♭]|[()]|\/|[A-G])*$/;
+  const NAVIGATION_WORDS = /^(DS|DC|NC|Fine|Coda|Segno|Rit|Repeat)$/i;
+
+  /**
+   * 判斷字串是否「像和弦」：不得含空白或句點，不得為 DS/DC/Coda/Fine 等導航字眼，
+   * 且整串必須能完全拆解為和弦符號 (根音、品質、延伸音、轉位)。
+   * MusicTheory.parseChord() 為容許未知延伸音的寬鬆解析器，需先經本檢查擋下 "Coda"→C+oda、"Fine"→F+ine 之類誤判。
+   */
+  function isChordLikeToken(text) {
+    if (!text || /[\s.]/.test(text)) return false;
+    if (NAVIGATION_WORDS.test(text)) return false;
+    return CHORD_TOKEN_GRAMMAR.test(text);
+  }
+
   function sanitizeAndValidateChords(rawChordsList, pageNumber = 1) {
     if (!Array.isArray(rawChordsList)) return [];
 
@@ -579,6 +596,12 @@
 
       // 過濾常見電子琴控制字眼
       if (/^(R\d|Main|Fill|Intro|Ending|Style|Sync|Tempo|Mod)/i.test(cleanRaw)) {
+        return;
+      }
+
+      // 過濾反覆／跳躍記號與跳房子標記 (Coda, D.S., D.C., Fine, Segno, 1., 2., 1.3.5, N.C. 等)，
+      // 並以和弦文法白名單排除任何含空白、句點或無法拆解為和弦符號的字串 (ISSUE-014)
+      if (!isChordLikeToken(cleanRaw)) {
         return;
       }
 
@@ -1145,6 +1168,7 @@
     setModelName,
     getTokenUsageStats,
     recordTokenUsage,
+    isChordLikeToken,
     isCoordinateCacheCorrupted,
     getCachedRecognition,
     saveCachedRecognition,
