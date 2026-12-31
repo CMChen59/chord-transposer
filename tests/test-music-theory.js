@@ -188,6 +188,24 @@ const expectedReal = realChords.map(c => c.replace(/♯/g, '#'));
 assert.deepStrictEqual(navResult, expectedReal, '合法和弦應全數保留且順序不變');
 console.log(`  ✔ 過濾 ${navMarks.length} 種反覆／跳躍記號雜訊，並完整保留 ${realChords.length} 個合法和弦（含 F♯m 上標升記號）`);
 
+// 7.6 單一數字方框和弦「1」保留 (ISSUE-016)
+console.log('\n【測試組 7.6】方框單一數字和弦「1」與方框符號清洗 (ISSUE-016)：');
+const boxedInputs = ['1', 1, '[1]', '【1】', '□1', '⬚1', '□6m', '⬚5m6/7b'];
+const boxedResult = SheetParser.sanitizeAndValidateChords(
+  boxedInputs.map((c, i) => ({ raw: c, xPercent: 5 + i, yPercent: 20 })), 1
+).map(c => c.raw);
+assert.deepStrictEqual(boxedResult, ['1', '1', '1', '1', '1', '1', '6m', '5m6/7b'], '方框符號應清除後保留和弦');
+assert.strictEqual(SheetParser.sanitizeAndValidateChords([{ raw: '□', xPercent: 5, yPercent: 5 }], 1).length, 0, '只有方框符號應排除');
+console.log(`  ✔ ${boxedInputs.length} 種方框寫法皆正確保留`);
+
+// 7.7 兩軸混合尺度：X 為百分比、Y 為 0~1000 (ISSUE-016)
+const mixed = SheetParser.sanitizeAndValidateChords([
+  { raw: '3m', xPercent: 30, yPercent: 66 },
+  { raw: '3m', xPercent: 71, yPercent: 148 }
+], 2);
+assert.deepStrictEqual(mixed.map(c => [c.xPercent, c.yPercent]), [[30, 6.6], [71, 14.8]], '兩軸應各自判定尺度');
+console.log('\n【測試組 7.7】✔ X/Y 混合座標尺度各自正規化');
+
 // 模擬 503 High Demand 跨模型自動備援測試
 (async () => {
   const origFetch = global.fetch;
@@ -227,7 +245,8 @@ console.log(`  ✔ 過濾 ${navMarks.length} 種反覆／跳躍記號雜訊，�
       pageNumber: 99,
       forceRefresh: true,
       apiKey: 'TEST_KEY_123',
-      model: 'gemini-3.8-flash'
+      model: 'gemini-3.8-flash',
+      retryDelaysMs: [0]
     });
     assert.strictEqual(res.usedModel, 'gemini-3.6-flash', '當 3.8-flash 發生 503 High Demand 時，應自動備援切換至 gemini-3.6-flash');
     assert.strictEqual(res.chords.length, 1, '備援模型應成功解析出 1 個和弦');
@@ -300,6 +319,40 @@ console.log(`  ✔ 過濾 ${navMarks.length} 種反覆／跳躍記號雜訊，�
     SheetParser.saveCachedRecognition('corrupted_test.pdf', 2, { chords: corrupted98 });
     assert.strictEqual(SheetParser.getCachedRecognition('corrupted_test.pdf', 2), null, '讀取損毀座標快取時應自動清除並回傳 null 以重新辨識');
     console.log('  ✔ 0~1000 空間座標自動百分比正規化與異常堆疊快取 (98% / 50%) 自動清除驗證 100% 通過');
+
+    // 7.8 主力模型忙碌：重試 3 次後詢問，拒絕則不改用備援；同意才切換並記錄實際模型 (ISSUE-016)
+    const calls = [];
+    const asked = [];
+    global.fetch = async (url) => {
+      calls.push(url.match(/models\/([^:]+):/)[1]);
+      if (url.includes('gemini-3.6-flash')) {
+        return { ok: false, status: 503, json: async () => ({ error: { message: 'This model is currently experiencing high demand.' } }) };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ candidates: [{ content: { parts: [{ text: '{"chords":[{"raw":"1","xPercent":12,"yPercent":40}]}' }] } }] })
+      };
+    };
+    const askOptions = (answer) => ({
+      fileName: `mock_confirm_${answer}.pdf`,
+      pageNumber: 1,
+      forceRefresh: true,
+      apiKey: 'TEST_KEY_123',
+      model: 'gemini-3.6-flash',
+      retryDelaysMs: [0, 0, 0],
+      confirmFallback: async (info) => { asked.push(info.nextModel); return answer; }
+    });
+    await assert.rejects(SheetParser.recognizeSheetPage('data:image/jpeg;base64,CC==', askOptions(false)), /未改用備援模型/);
+    assert.deepStrictEqual(calls, Array(4).fill('gemini-3.6-flash'), '主力模型應呼叫 1 + 3 次，且拒絕後不得呼叫備援');
+    assert.strictEqual(SheetParser.getCachedRecognition('mock_confirm_false.pdf', 1), null, '拒絕備援時不得寫入快取');
+    calls.length = 0;
+    const accepted = await SheetParser.recognizeSheetPage('data:image/jpeg;base64,CC==', askOptions(true));
+    assert.strictEqual(accepted.usedModel, 'gemini-3-flash-preview');
+    assert.strictEqual(asked.length, 2, '每次辨識只詢問一次');
+    SheetParser.saveCachedRecognition('mock_confirm_true.pdf', 1, { chords: accepted.chords });
+    assert.strictEqual(SheetParser.getCachedRecognition('mock_confirm_true.pdf', 1).model, 'gemini-3-flash-preview', '手動微調回存後應保留模型紀錄');
+    console.log('  ✔ 主力重試 3 次、備援前詢問、實際模型記錄驗證通過');
 
     console.log('\n🎉 所有測試案例 100% 通過！');
   } finally {

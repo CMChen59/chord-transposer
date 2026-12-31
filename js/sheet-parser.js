@@ -468,6 +468,11 @@
 
   function saveCachedRecognition(fileName, pageNumber, recognitionData) {
     const key = makeCacheKey(fileName, pageNumber);
+    // 手動微調後回存時，保留原本的辨識模型紀錄
+    const previous = memoryCache.get(key);
+    if (previous && previous.model && !recognitionData.model) {
+      recognitionData = { ...recognitionData, model: previous.model };
+    }
     memoryCache.set(key, recognitionData);
 
     if (typeof localStorage !== 'undefined') {
@@ -526,7 +531,8 @@
 
 【重要辨識規則】：
 1. 譜面上的和弦可能為以下兩種型態之一：
-   - 型態 A（圓角方框級數和弦）：包在黑色圓角方框內的簡譜級數和弦，位於簡譜旋律線上方。例如："6m", "2m", "37", "37-9+5", "6", "67", "67+5", "77", "2m7", "57", "1", "7b", "5m6/7b", "/5", "4M7"。請務必將方框內的上下標完整還原為平面字串（如 3 上標 7 寫為 "37"；3 上標 7-9+5 寫為 "37-9+5"；5m6/7b 寫為 "5m6/7b"）。
+   - 型態 A（圓角方框級數和弦）：包在方框內（黑色實線、淡色或點狀框線皆算）的簡譜級數和弦，位於簡譜旋律線上方。例如："6m", "2m", "37", "37-9+5", "6", "67", "67+5", "77", "2m7", "57", "1", "7b", "5m6/7b", "/5", "4M7"。請務必將方框內的上下標完整還原為平面字串（如 3 上標 7 寫為 "37"；3 上標 7-9+5 寫為 "37-9+5"；5m6/7b 寫為 "5m6/7b"）。
+     ※ 方框內只有單一數字（尤其是 "1"，即主和弦）也是和弦，務必提取。即使它緊鄰 "EP"、"Sty-2"、"Main D" 等標記、位於樂句或段落開頭，仍要提取該方框數字（旁邊的文字標記本身不提取）。判斷依據是「有沒有方框」：旋律音符與跳房子標記都沒有方框。raw 只填框內字元，不要包含方框符號。
    - 型態 B（英文字母和弦）：印在簡譜旋律小節上方的英文字母和弦（常為紅色或粗體字），例如："C", "Am", "Em", "Dm", "G", "F", "Fm", "Gsus4", "CM7", "C7", "D7", "bE"（注意華文簡譜常將 Eb 寫成前置降號 "bE"）。
 
 2. 【嚴格排除以下非和弦干擾項】：
@@ -579,7 +585,8 @@
 
     // 第一階段：提取合法和弦與原始數值座標，供整頁尺度判定
     const candidates = [];
-    const finiteCoords = [];
+    const finiteX = [];
+    const finiteY = [];
 
     rawChordsList.forEach((item, idx) => {
       if (!item || typeof item !== 'object') return;
@@ -587,6 +594,8 @@
       if (rawVal === undefined || rawVal === null) return;
 
       const cleanRaw = String(rawVal).trim()
+        .replace(/[□■▢▣☐⬚⬜◻◼]/g, '')
+        .trim()
         .replace(/^[\[\]【】「」『』()（）]+|[\[\]【】「」『』()（）]+$/g, '')
         .replace(/♯/g, '#')
         .replace(/♭/g, 'b')
@@ -624,8 +633,8 @@
         if (Number.isFinite(ymin) && Number.isFinite(ymax)) rawY = (ymin + ymax) / 2;
       }
 
-      if (Number.isFinite(rawX)) finiteCoords.push(rawX);
-      if (Number.isFinite(rawY)) finiteCoords.push(rawY);
+      if (Number.isFinite(rawX)) finiteX.push(rawX);
+      if (Number.isFinite(rawY)) finiteY.push(rawY);
 
       candidates.push({
         idx,
@@ -638,23 +647,21 @@
 
     if (candidates.length === 0) return [];
 
-    // 第二階段：根據整頁最大座標值，自動判定模型使用的座標尺度 (0~100 vs 0~1000 vs 0~1 vs 像素尺寸)
-    const maxCoord = finiteCoords.length > 0 ? Math.max(...finiteCoords) : 100;
-    let scaleDivisor = 1;
-    if (maxCoord > 1005) {
-      // 像素座標 (對應壓縮後 1600px 畫布)
-      scaleDivisor = Math.max(16, maxCoord / 95);
-    } else if (maxCoord > 100) {
-      // Gemini 3 原生 0 ~ 1000 空間座標尺度 (例如 254 代表 25.4%)
-      scaleDivisor = 10;
-    } else if (maxCoord > 0 && maxCoord <= 1.05) {
-      // 0.0 ~ 1.0 正規化浮點數尺度 (例如 0.254 代表 25.4%)
-      scaleDivisor = 0.01;
-    }
+    // 第二階段：X、Y 軸「分開」依各自最大值判定座標尺度 (0~100 vs 0~1000 vs 0~1 vs 像素尺寸)
+    // 模型可能回傳混合尺度 (例如 X 為百分比、Y 為 0~1000)，兩軸共用除數會把其中一軸壓縮 10 倍 (ISSUE-016)
+    const detectDivisor = (values) => {
+      const max = values.length > 0 ? Math.max(...values) : 100;
+      if (max > 1005) return Math.max(16, max / 95); // 像素座標 (對應壓縮後 1600px 畫布)
+      if (max > 100) return 10;                      // Gemini 原生 0 ~ 1000 尺度
+      if (max > 0 && max <= 1.05) return 0.01;       // 0.0 ~ 1.0 正規化尺度
+      return 1;
+    };
+    const divisorX = detectDivisor(finiteX);
+    const divisorY = detectDivisor(finiteY);
 
     const validated = candidates.map((c) => {
-      const normX = Number.isFinite(c.rawX) ? (c.rawX / scaleDivisor) : 50;
-      const normY = Number.isFinite(c.rawY) ? (c.rawY / scaleDivisor) : 50;
+      const normX = Number.isFinite(c.rawX) ? (c.rawX / divisorX) : 50;
+      const normY = Number.isFinite(c.rawY) ? (c.rawY / divisorY) : 50;
       const x = Math.max(1, Math.min(98, normX));
       const y = Math.max(1, Math.min(98, normY));
 
@@ -663,7 +670,9 @@
         raw: c.cleanRaw,
         xPercent: Math.round(x * 10) / 10,
         yPercent: Math.round(y * 10) / 10,
-        line: c.line
+        line: c.line,
+        modelX: c.rawX, // 模型原始座標，供排查尺度問題
+        modelY: c.rawY
       };
     });
 
@@ -679,7 +688,10 @@
    * @returns {Promise<object>} API 回傳之 JSON 物件
    */
   async function callGeminiApiWithRetry(endpoint, payload, options = {}) {
-    const maxRetries = 1; // 單一模型最多快速重試 1 次 (若仍塞車或斷線則交由外層自動切換至備援模型)
+    // 忙碌 (503/High Demand) 與斷線的重試間隔；主力模型由呼叫端給 3 次，備援模型維持 1 次
+    const retryDelaysMs = options.retryDelaysMs || [2000];
+    const maxRetries = retryDelaysMs.length;
+    const waitSecFor = (attempt) => Math.ceil(retryDelaysMs[attempt] / 1000);
     const timeoutMs = 35000; // 單次請求 35 秒逾時上限 (給予整頁 50+ 個和弦座標充裕輸出時間並防卡死)
     const userSignal = options.signal;
     const onRetry = options.onRetry;
@@ -740,12 +752,12 @@
           }
 
           if (isRetryable && attempt < maxRetries) {
-            const waitSec = 2;
+            const waitSec = waitSecFor(attempt);
             if (typeof onRetry === 'function') {
-              onRetry(attempt + 1, maxRetries, waitSec, '伺服器尖峰負載 (High Demand)');
+              onRetry(attempt + 1, maxRetries, waitSec, `伺服器尖峰負載 (High Demand)，第 ${attempt + 1}/${maxRetries} 次重試`);
             }
             await new Promise((resolve, reject) => {
-              const waitTimer = setTimeout(resolve, waitSec * 1000);
+              const waitTimer = setTimeout(resolve, retryDelaysMs[attempt]);
               if (userSignal) {
                 userSignal.addEventListener('abort', () => {
                   clearTimeout(waitTimer);
@@ -805,13 +817,14 @@
                                     errMsgLower.includes('load failed');
 
         if (isTimedOut || (err.name === 'AbortError' && internalController.signal.reason === 'TIMEOUT') || isNetworkFetchError) {
-          if (attempt < maxRetries) {
-            const waitSec = 2;
+          // 逾時每次已耗 35 秒，只重試 1 次；瞬斷則依重試間隔表
+          if (attempt < (isNetworkFetchError ? maxRetries : Math.min(1, maxRetries))) {
+            const waitSec = waitSecFor(attempt);
             if (typeof onRetry === 'function') {
               onRetry(attempt + 1, maxRetries, waitSec, isNetworkFetchError ? '伺服器連線瞬斷重試中' : '連線逾時重試中');
             }
             await new Promise((resolve, reject) => {
-              const waitTimer = setTimeout(resolve, waitSec * 1000);
+              const waitTimer = setTimeout(resolve, retryDelaysMs[attempt]);
               if (userSignal) {
                 userSignal.addEventListener('abort', () => {
                   clearTimeout(waitTimer);
@@ -962,7 +975,8 @@
           source: isBuiltin ? 'builtin' : 'cache',
           detectedSourceKey: cached.detectedSourceKey || null,
           detectedTargetKey: cached.detectedTargetKey || null,
-          chords: cached.chords
+          chords: cached.chords,
+          usedModel: cached.model || null
         };
       }
     }
@@ -990,6 +1004,17 @@
     // 依序切換備援模型，且若尾端 gemini-3.8-flash 亦塞車，最後自動迴圈切回主力 gemini-3.6-flash 再試一輪以度過 10 秒尖峰
     const uniqueModels = [model, ...AVAILABLE_VISION_MODELS.filter(m => m !== model)];
     const candidateModels = [...uniqueModels, DEFAULT_GEMINI_MODEL];
+    const primaryRetryDelaysMs = options.retryDelaysMs || [3000, 6000, 10000];
+
+    // 首次要離開使用者選用的模型前先徵詢 (備援模型座標準確度可能較差)；未提供 confirmFallback 時沿用自動備援
+    let fallbackApproved = false;
+    const approveSwitch = async (nextModel, reason) => {
+      if (fallbackApproved || nextModel === model || typeof options.confirmFallback !== 'function') return;
+      fallbackApproved = await options.confirmFallback({ primaryModel: model, nextModel, pageNumber, reason });
+      if (!fallbackApproved) {
+        throw new Error(`主力模型 ${model} 暫時無法完成辨識，已依您的選擇停止（未改用備援模型，原有標籤保留）。請稍後再試。`);
+      }
+    };
 
     outerModelLoop:
     for (let mIdx = 0; mIdx < candidateModels.length; mIdx++) {
@@ -1017,7 +1042,10 @@
         const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(currentModel)}:generateContent?key=${encodeURIComponent(currentApiKey)}`;
 
         try {
-          const rawResponse = await callGeminiApiWithRetry(endpoint, payload, options);
+          const rawResponse = await callGeminiApiWithRetry(endpoint, payload, {
+            ...options,
+            retryDelaysMs: currentModel === model ? primaryRetryDelaysMs : (options.retryDelaysMs || [2000])
+          });
           // 於備援迴圈內直接驗證 JSON 解析與座標正規化是否有效，若格式截斷、0 和弦或座標重疊異常，自動由下一個模型備援
           const candidateParsed = extractAndParseResponseJson(rawResponse);
           const candidateChords = sanitizeAndValidateChords(candidateParsed.chords || [], pageNumber);
@@ -1080,6 +1108,7 @@
           if (isHighDemandOrUnavailable && mIdx < candidateModels.length - 1) {
             const nextModel = candidateModels[mIdx + 1];
             const waitMs = mIdx >= uniqueModels.length - 1 ? 2000 : 400;
+            await approveSwitch(nextModel, errMsg);
             if (typeof options.onRetry === 'function') {
               options.onRetry(
                 1, 1, Math.ceil(waitMs / 1000),
@@ -1106,6 +1135,7 @@
           // 情況 C：所有 Key 在此模型的額度皆已滿（或觸發 RPM 限流），但還有其他備援模型可試 ➔ 自動切換至下一個備援模型
           if (isQuotaExceeded && mIdx < candidateModels.length - 1) {
             const nextModel = candidateModels[mIdx + 1];
+            await approveSwitch(nextModel, errMsg);
             if (typeof options.onRetry === 'function') {
               options.onRetry(
                 1, 1, 1,
@@ -1132,7 +1162,8 @@
     const finalData = {
       detectedSourceKey: parsedObj.detectedSourceKey || null,
       detectedTargetKey: parsedObj.detectedTargetKey || null,
-      chords: validChords
+      chords: validChords,
+      model: usedModel
     };
 
     // 僅在有成功辨識出和弦時寫入快取，避免空白結果覆蓋快取導致後續無法補抓

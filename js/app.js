@@ -1027,6 +1027,25 @@ C CM7 | C7 | Em | bE | Dm | Em | Fm | Gsus4 | C`
       let usedGeminiCount = 0;
       let sessionTokensUsed = 0;
       const failedPages = [];
+      const usedModels = new Set();
+      let fallbackDecision = null; // 同一次辨識只詢問一次是否改用備援模型
+      const confirmFallback = async ({ primaryModel, nextModel }) => {
+        if (fallbackDecision === null) {
+          fallbackDecision = window.confirm(
+            `主力模型 ${primaryModel} 目前忙碌、額度受限或回傳異常。\n\n` +
+            `【確定】改用備援模型 ${nextModel}（標籤位置可能較不準，且會覆蓋本頁現有標籤）\n` +
+            `【取消】停止辨識，保留現有標籤，稍後再試`
+          );
+          pageStartTime = Date.now();
+        }
+        return fallbackDecision;
+      };
+      const modelNote = () => {
+        if (usedModels.size === 0) return '';
+        const list = [...usedModels];
+        const isFallback = list.some(m => m !== SheetParser.getModelName());
+        return `（${isFallback ? '⚠️ 含備援模型' : '模型'}：${list.join('、')}）`;
+      };
 
       for (let i = 0; i < totalCount; i++) {
         const pageItem = targetPages[i];
@@ -1042,6 +1061,7 @@ C CM7 | C7 | Em | bE | Dm | Em | Fm | Gsus4 | C`
             pageNumber: pageItem.pageNumber,
             forceRefresh,
             signal: currentAiAbortController.signal,
+            confirmFallback,
             onRetry: (attempt, maxAttempts, waitSec, reason) => {
               currentStageText = `⏳ [第 ${pageItem.pageNumber} 頁] ${reason || '伺服器忙碌'} (${waitSec} 秒後繼續)`;
               els.aiRecognizeSummary.textContent = `${currentStageText}...`;
@@ -1051,6 +1071,7 @@ C CM7 | C7 | Em | bE | Dm | Em | Fm | Gsus4 | C`
 
           pageItem.chords = result.chords || [];
           pageItem.lastError = null;
+          if (result.usedModel) usedModels.add(result.usedModel);
           totalChordsFound += pageItem.chords.length;
 
           if (result.source === 'gemini') {
@@ -1115,12 +1136,12 @@ C CM7 | C7 | Em | bE | Dm | Em | Fm | Gsus4 | C`
 
       if (totalCount > 1) {
         els.aiRecognizeSummary.textContent = usedGeminiCount > 0
-          ? `🤖 全曲共 ${totalCount} 頁 AI 辨識完成（共抓取 ${totalChordsFound} 個和弦，翻頁可直接檢視）！`
-          : `⚡ 全曲共 ${totalCount} 頁已從快取載入完成（共 ${totalChordsFound} 個和弦，0 Token 消耗）！`;
+          ? `🤖 全曲共 ${totalCount} 頁 AI 辨識完成（共抓取 ${totalChordsFound} 個和弦，翻頁可直接檢視）！${modelNote()}`
+          : `⚡ 全曲共 ${totalCount} 頁已從快取載入完成（共 ${totalChordsFound} 個和弦，0 Token 消耗）！${modelNote()}`;
       } else {
         els.aiRecognizeSummary.textContent = usedGeminiCount > 0
-          ? `🤖 第 ${currentPageObj.pageNumber} 頁 Gemini AI 辨識完成 — 共抓取 ${currentPageObj.chords.length} 個和弦`
-          : `⚡ 第 ${currentPageObj.pageNumber} 頁已從快取載入 — 共 ${currentPageObj.chords.length} 個和弦 (0 Token)`;
+          ? `🤖 第 ${currentPageObj.pageNumber} 頁 Gemini AI 辨識完成 — 共抓取 ${currentPageObj.chords.length} 個和弦 ${modelNote()}`
+          : `⚡ 第 ${currentPageObj.pageNumber} 頁已從快取載入 — 共 ${currentPageObj.chords.length} 個和弦 (0 Token) ${modelNote()}`;
       }
       els.aiRecognizeSummary.style.color = '#6ee7b7';
     } catch (err) {
@@ -1304,6 +1325,8 @@ C CM7 | C7 | Em | bE | Dm | Em | Fm | Gsus4 | C`
               els.aiRecognizeSummary.textContent = isBuiltin
                 ? `已套用範例和弦座標 (第 ${pageObj.pageNumber} 頁共 ${pageObj.chords.length} 個和弦)`
                 : `第 ${pageObj.pageNumber} 頁已載入 ${pageObj.chords.length} 個和弦標籤 (快取)`;
+              const cachedModel = !isBuiltin && window.SheetParser && SheetParser.getCachedRecognition(vState.fileName, pageObj.pageNumber)?.model;
+              if (cachedModel) els.aiRecognizeSummary.textContent += `（模型：${cachedModel}）`;
               els.aiRecognizeSummary.style.color = '#6ee7b7';
             } else if (pageObj.lastError) {
               els.aiRecognizeSummary.textContent = `⚠️ 第 ${pageObj.pageNumber} 頁尚未完成辨識 (${pageObj.lastError}) — 點擊「AI 辨識全曲」即可自動補抓本頁`;
